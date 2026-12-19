@@ -1,0 +1,134 @@
+import logging, os
+from urllib.parse import quote
+import requests, yt_dlp
+from ask_sdk_core.dispatch_components import AbstractExceptionHandler, AbstractRequestHandler
+from ask_sdk_core.skill_builder import SkillBuilder
+from ask_sdk_core.utils import is_intent_name, is_request_type
+from ask_sdk_model.interfaces.audioplayer import AudioItem, PlayBehavior, PlayDirective, StopDirective, Stream
+from ask_sdk_model.interfaces.audioplayer.audio_item_metadata import AudioItemMetadata
+from flask import Flask, Response, jsonify, request, stream_with_context
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("my-tube")
+app = Flask(__name__)
+STATE = {"last_token": None, "last_url": None, "last_title": None, "last_offset": 0, "stream_cache": {}}
+
+def search_youtube_audio(query: str):
+    ydl_opts = {"format": "bestaudio[ext=m4a]/bestaudio/best", "noplaylist": True, "quiet": True, "no_warnings": True, "default_search": "ytsearch1", "extract_flat": False}
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        info = ydl.extract_info(f"ytsearch1:{query}", download=False)
+        entries = info.get("entries") if info else None
+        video = entries[0] if entries else info
+        if not video:
+            return None
+        video_id = video.get("id") or "track"
+        title = video.get("title") or query
+        stream_url = video.get("url")
+        if not stream_url and video.get("formats"):
+            m4a = [f for f in video["formats"] if f.get("acodec") != "none" and f.get("ext") == "m4a" and f.get("url")]
+            stream_url = m4a[-1]["url"] if m4a else next((f["url"] for f in reversed(video["formats"]) if f.get("acodec") != "none" and f.get("url")), None)
+        if not stream_url:
+            return None
+        STATE["stream_cache"][video_id] = {"url": stream_url, "title": title}
+        return {"id": video_id, "title": title, "url": stream_url}
+
+def get_public_base_url():
+    proto = request.headers.get("X-Forwarded-Proto", "https")
+    host = request.headers.get("X-Forwarded-Host") or request.host
+    return f"{proto}://{host}"
+
+class LaunchRequestHandler(AbstractRequestHandler):
+    def can_handle(self, hi): return is_request_type("LaunchRequest")(hi)
+    def handle(self, hi):
+        return hi.response_builder.speak("Welcome to YouTube. Say play followed by any song or video name.").ask("What would you like me to play?").response
+
+class PlayVideoIntentHandler(AbstractRequestHandler):
+    def can_handle(self, hi): return is_intent_name("PlayVideoIntent")(hi)
+    def handle(self, hi):
+        slots = hi.request_envelope.request.intent.slots or {}
+        q = slots.get("query").value if slots.get("query") and slots.get("query").value else None
+        if not q:
+            return hi.response_builder.speak("Please tell me what to play.").ask("What song or video should I play?").response
+        try:
+            res = search_youtube_audio(q)
+        except Exception:
+            logger.exception("YouTube search failed")
+            return hi.response_builder.speak(f"Sorry, I could not fetch {q} from YouTube right now.").response
+        if not res:
+            return hi.response_builder.speak(f"Sorry, I could not find {q} on YouTube.").response
+        proxy_url = f"{get_public_base_url()}/stream/{quote(res['id'])}.m4a"
+        STATE.update({"last_token": res["id"], "last_url": proxy_url, "last_title": res["title"], "last_offset": 0})
+        directive = PlayDirective(play_behavior=PlayBehavior.REPLACE_ALL, audio_item=AudioItem(stream=Stream(token=res["id"], url=proxy_url, offset_in_milliseconds=0), metadata=AudioItemMetadata(title=res["title"], subtitle="YouTube")))
+        return hi.response_builder.speak(f"Playing {res['title']}").add_directive(directive).set_should_end_session(True).response
+
+class PauseOrStopIntentHandler(AbstractRequestHandler):
+    def can_handle(self, hi): return is_intent_name("AMAZON.PauseIntent")(hi) or is_intent_name("AMAZON.StopIntent")(hi) or is_intent_name("AMAZON.CancelIntent")(hi)
+    def handle(self, hi): return hi.response_builder.add_directive(StopDirective()).set_should_end_session(True).response
+
+class ResumeIntentHandler(AbstractRequestHandler):
+    def can_handle(self, hi): return is_intent_name("AMAZON.ResumeIntent")(hi)
+    def handle(self, hi):
+        if not STATE["last_url"]:
+            return hi.response_builder.speak("Nothing is paused right now. Say play followed by a song name.").response
+        directive = PlayDirective(play_behavior=PlayBehavior.REPLACE_ALL, audio_item=AudioItem(stream=Stream(token=STATE["last_token"] or "track", url=STATE["last_url"], offset_in_milliseconds=STATE["last_offset"]), metadata=AudioItemMetadata(title=STATE["last_title"] or "YouTube", subtitle="YouTube")))
+        return hi.response_builder.add_directive(directive).set_should_end_session(True).response
+
+class HelpIntentHandler(AbstractRequestHandler):
+    def can_handle(self, hi): return is_intent_name("AMAZON.HelpIntent")(hi)
+    def handle(self, hi):
+        s = "Say, Alexa, youtube se, followed by any song name, bajao."
+        return hi.response_builder.speak(s).ask(s).response
+
+class FallbackIntentHandler(AbstractRequestHandler):
+    def can_handle(self, hi): return is_intent_name("AMAZON.FallbackIntent")(hi)
+    def handle(self, hi):
+        s = "Sorry, I didn't catch that. Say play followed by a song name."
+        return hi.response_builder.speak(s).ask(s).response
+
+class AudioPlayerEventHandler(AbstractRequestHandler):
+    def can_handle(self, hi):
+        t = hi.request_envelope.request.object_type or ""
+        return t.startswith("AudioPlayer.") or t == "System.ExceptionEncountered"
+    def handle(self, hi):
+        req = hi.request_envelope.request
+        if getattr(req, "offset_in_milliseconds", None) is not None:
+            STATE["last_offset"] = req.offset_in_milliseconds
+        return hi.response_builder.response
+
+class SessionEndedRequestHandler(AbstractRequestHandler):
+    def can_handle(self, hi): return is_request_type("SessionEndedRequest")(hi)
+    def handle(self, hi): return hi.response_builder.response
+
+class CatchAllExceptionHandler(AbstractExceptionHandler):
+    def can_handle(self, hi, ex): return True
+    def handle(self, hi, ex):
+        logger.exception("Error", exc_info=ex)
+        return hi.response_builder.speak("Sorry, something went wrong. Please try again.").response
+
+sb = SkillBuilder()
+for h in [LaunchRequestHandler(), PlayVideoIntentHandler(), PauseOrStopIntentHandler(), ResumeIntentHandler(), HelpIntentHandler(), FallbackIntentHandler(), AudioPlayerEventHandler(), SessionEndedRequestHandler()]:
+    sb.add_request_handler(h)
+sb.add_exception_handler(CatchAllExceptionHandler())
+skill = sb.create()
+
+@app.route("/", methods=["GET"])
+def health(): return jsonify({"status": "ok", "service": "my-tube-render"})
+
+@app.route("/alexa", methods=["POST"])
+def alexa_endpoint():
+    resp = skill.invoke(request_envelope=skill.serializer.deserialize(request.data.decode("utf-8"), obj_type="ask_sdk_model.RequestEnvelope"), context=None)
+    return jsonify(skill.serializer.serialize(resp))
+
+@app.route("/stream/<video_id>.m4a", methods=["GET", "HEAD"])
+def stream_audio(video_id):
+    cached = STATE["stream_cache"].get(video_id)
+    upstream_url = cached["url"] if cached else (search_youtube_audio(video_id) or {}).get("url")
+    if not upstream_url: return Response("Not found", status=404)
+    headers = {"User-Agent": "Mozilla/5.0"}
+    if "Range" in request.headers: headers["Range"] = request.headers["Range"]
+    up = requests.get(upstream_url, headers=headers, stream=True, timeout=15)
+    rh = {"Content-Type": up.headers.get("Content-Type", "audio/mp4"), "Accept-Ranges": "bytes"}
+    for k in ("Content-Length", "Content-Range"):
+        if k in up.headers: rh[k] = up.headers[k]
+    if request.method == "HEAD": return Response(status=up.status_code, headers=rh)
+    return Response(stream_with_context(up.iter_content(chunk_size=65536)), status=up.status_code, headers=rh)
