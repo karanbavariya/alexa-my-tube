@@ -38,72 +38,72 @@ def get_public_base_url():
     return f"{proto}://{host}"
 
 class LaunchRequestHandler(AbstractRequestHandler):
-    def can_handle(self, hi): return is_request_type("LaunchRequest")(hi)
-    def handle(self, hi):
-        return hi.response_builder.speak("Welcome to YouTube. Say play followed by any song or video name.").ask("What would you like me to play?").response
+    def can_handle(self, handler_input): return is_request_type("LaunchRequest")(handler_input)
+    def handle(self, handler_input):
+        return handler_input.response_builder.speak("Welcome to My Tube. Say play followed by any song or video name.").ask("What would you like me to play?").response
 
 class PlayVideoIntentHandler(AbstractRequestHandler):
-    def can_handle(self, hi): return is_intent_name("PlayVideoIntent")(hi)
-    def handle(self, hi):
-        slots = hi.request_envelope.request.intent.slots or {}
+    def can_handle(self, handler_input): return is_intent_name("PlayVideoIntent")(handler_input)
+    def handle(self, handler_input):
+        slots = handler_input.request_envelope.request.intent.slots or {}
         q = slots.get("query").value if slots.get("query") and slots.get("query").value else None
         if not q:
-            return hi.response_builder.speak("Please tell me what to play.").ask("What song or video should I play?").response
+            return handler_input.response_builder.speak("Please tell me what to play.").ask("What song or video should I play?").response
         try:
             res = search_youtube_audio(q)
         except Exception:
             logger.exception("YouTube search failed")
-            return hi.response_builder.speak(f"Sorry, I could not fetch {q} from YouTube right now.").response
+            return handler_input.response_builder.speak(f"Sorry, I could not fetch {q} from YouTube right now.").response
         if not res:
-            return hi.response_builder.speak(f"Sorry, I could not find {q} on YouTube.").response
+            return handler_input.response_builder.speak(f"Sorry, I could not find {q} on YouTube.").response
         proxy_url = f"{get_public_base_url()}/stream/{quote(res['id'])}.m4a"
         STATE.update({"last_token": res["id"], "last_url": proxy_url, "last_title": res["title"], "last_offset": 0})
-        directive = PlayDirective(play_behavior=PlayBehavior.REPLACE_ALL, audio_item=AudioItem(stream=Stream(token=res["id"], url=proxy_url, offset_in_milliseconds=0), metadata=AudioItemMetadata(title=res["title"], subtitle="YouTube")))
-        return hi.response_builder.speak(f"Playing {res['title']}").add_directive(directive).set_should_end_session(True).response
+        directive = PlayDirective(play_behavior=PlayBehavior.REPLACE_ALL, audio_item=AudioItem(stream=Stream(token=res["id"], url=proxy_url, offset_in_milliseconds=0), metadata=AudioItemMetadata(title=res["title"], subtitle="My Tube")))
+        return handler_input.response_builder.speak(f"Playing {res['title']}").add_directive(directive).set_should_end_session(True).response
 
 class PauseOrStopIntentHandler(AbstractRequestHandler):
-    def can_handle(self, hi): return is_intent_name("AMAZON.PauseIntent")(hi) or is_intent_name("AMAZON.StopIntent")(hi) or is_intent_name("AMAZON.CancelIntent")(hi)
-    def handle(self, hi): return hi.response_builder.add_directive(StopDirective()).set_should_end_session(True).response
+    def can_handle(self, handler_input): return is_intent_name("AMAZON.PauseIntent")(handler_input) or is_intent_name("AMAZON.StopIntent")(handler_input) or is_intent_name("AMAZON.CancelIntent")(handler_input)
+    def handle(self, handler_input): return handler_input.response_builder.add_directive(StopDirective()).set_should_end_session(True).response
 
 class ResumeIntentHandler(AbstractRequestHandler):
-    def can_handle(self, hi): return is_intent_name("AMAZON.ResumeIntent")(hi)
-    def handle(self, hi):
+    def can_handle(self, handler_input): return is_intent_name("AMAZON.ResumeIntent")(handler_input)
+    def handle(self, handler_input):
         if not STATE["last_url"]:
-            return hi.response_builder.speak("Nothing is paused right now. Say play followed by a song name.").response
-        directive = PlayDirective(play_behavior=PlayBehavior.REPLACE_ALL, audio_item=AudioItem(stream=Stream(token=STATE["last_token"] or "track", url=STATE["last_url"], offset_in_milliseconds=STATE["last_offset"]), metadata=AudioItemMetadata(title=STATE["last_title"] or "YouTube", subtitle="YouTube")))
-        return hi.response_builder.add_directive(directive).set_should_end_session(True).response
+            return handler_input.response_builder.speak("Nothing is paused right now. Say play followed by a song name.").response
+        directive = PlayDirective(play_behavior=PlayBehavior.REPLACE_ALL, audio_item=AudioItem(stream=Stream(token=STATE["last_token"] or "track", url=STATE["last_url"], offset_in_milliseconds=STATE["last_offset"]), metadata=AudioItemMetadata(title=STATE["last_title"] or "My Tube", subtitle="My Tube")))
+        return handler_input.response_builder.add_directive(directive).set_should_end_session(True).response
 
 class HelpIntentHandler(AbstractRequestHandler):
-    def can_handle(self, hi): return is_intent_name("AMAZON.HelpIntent")(hi)
-    def handle(self, hi):
-        s = "Say, Alexa, youtube se, followed by any song name, bajao."
-        return hi.response_builder.speak(s).ask(s).response
+    def can_handle(self, handler_input): return is_intent_name("AMAZON.HelpIntent")(handler_input)
+    def handle(self, handler_input):
+        s = "Say, Alexa, ask my tube to play, followed by any song or video name."
+        return handler_input.response_builder.speak(s).ask(s).response
 
 class FallbackIntentHandler(AbstractRequestHandler):
-    def can_handle(self, hi): return is_intent_name("AMAZON.FallbackIntent")(hi)
-    def handle(self, hi):
+    def can_handle(self, handler_input): return is_intent_name("AMAZON.FallbackIntent")(handler_input)
+    def handle(self, handler_input):
         s = "Sorry, I didn't catch that. Say play followed by a song name."
-        return hi.response_builder.speak(s).ask(s).response
+        return handler_input.response_builder.speak(s).ask(s).response
 
 class AudioPlayerEventHandler(AbstractRequestHandler):
-    def can_handle(self, hi):
-        t = hi.request_envelope.request.object_type or ""
+    def can_handle(self, handler_input):
+        t = handler_input.request_envelope.request.object_type or ""
         return t.startswith("AudioPlayer.") or t == "System.ExceptionEncountered"
-    def handle(self, hi):
-        req = hi.request_envelope.request
+    def handle(self, handler_input):
+        req = handler_input.request_envelope.request
         if getattr(req, "offset_in_milliseconds", None) is not None:
             STATE["last_offset"] = req.offset_in_milliseconds
-        return hi.response_builder.response
+        return handler_input.response_builder.response
 
 class SessionEndedRequestHandler(AbstractRequestHandler):
-    def can_handle(self, hi): return is_request_type("SessionEndedRequest")(hi)
-    def handle(self, hi): return hi.response_builder.response
+    def can_handle(self, handler_input): return is_request_type("SessionEndedRequest")(handler_input)
+    def handle(self, handler_input): return handler_input.response_builder.response
 
 class CatchAllExceptionHandler(AbstractExceptionHandler):
-    def can_handle(self, hi, ex): return True
-    def handle(self, hi, ex):
-        logger.exception("Error", exc_info=ex)
-        return hi.response_builder.speak("Sorry, something went wrong. Please try again.").response
+    def can_handle(self, handler_input, exception): return True
+    def handle(self, handler_input, exception):
+        logger.exception("Error", exc_info=exception)
+        return handler_input.response_builder.speak("Sorry, something went wrong. Please try again.").response
 
 sb = SkillBuilder()
 for h in [LaunchRequestHandler(), PlayVideoIntentHandler(), PauseOrStopIntentHandler(), ResumeIntentHandler(), HelpIntentHandler(), FallbackIntentHandler(), AudioPlayerEventHandler(), SessionEndedRequestHandler()]:
