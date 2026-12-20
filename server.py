@@ -423,25 +423,39 @@ def ask_gemini(question: str, history: list) -> str:
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         return "Gemini API key is not configured yet on Render."
-    client = genai.Client(api_key=api_key)
     prompt_parts = []
     for turn in history[-4:]:
         prompt_parts.append(f"User: {turn['q']}\nAssistant: {turn['a']}")
     prompt_parts.append(f"User: {question}")
-    response = client.models.generate_content(
-        model="gemini-flash-latest",
-        contents="\n".join(prompt_parts),
-        config=types.GenerateContentConfig(
-            system_instruction=(
-                "You are a helpful voice assistant on Amazon Echo Dot. "
-                "Reply in plain spoken sentences only (no markdown, no bullet points, no asterisks). "
-                "Keep answers concise (under 65 words) unless asked for more detail. "
-                "Match the user's language (English, Hindi, or Hinglish)."
-            ),
-            max_output_tokens=180,
-        ),
+    payload = {
+        "systemInstruction": {
+            "parts": [
+                {
+                    "text": (
+                        "You are a helpful voice assistant on Amazon Echo Dot. "
+                        "Reply in plain spoken sentences only (no markdown, no bullet points, no asterisks). "
+                        "Keep answers concise (under 65 words) unless asked for more detail. "
+                        "Never output Gujarati Unicode script because Alexa cannot read it; "
+                        "if the user asks in Gujarati or Hinglish, reply in simple Gujarati/Hinglish written in English letters, otherwise reply in English."
+                    )
+                }
+            ]
+        },
+        "contents": [{"parts": [{"text": "\n".join(prompt_parts)}]}],
+        "generationConfig": {
+            "maxOutputTokens": 250,
+            "thinkingConfig": {"thinkingBudget": 0},
+        },
+    }
+    r = requests.post(
+        f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key={api_key}",
+        json=payload,
+        timeout=7,
     )
-    return (response.text or "Sorry, I did not get a response.").replace("*", "").strip()
+    r.raise_for_status()
+    data = r.json()
+    text = data["candidates"][0]["content"]["parts"][0]["text"]
+    return (text or "Sorry, I did not get a response.").replace("*", "").strip()
 
 
 class AiLaunchHandler(AbstractRequestHandler):
