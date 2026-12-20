@@ -16,10 +16,18 @@ from ask_sdk_model.interfaces.audioplayer import (
 )
 from ask_sdk_model.interfaces.audioplayer.audio_item_metadata import AudioItemMetadata
 from flask import Flask, Response, jsonify, request, stream_with_context
+from google import genai
+from google.genai import types
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("my-tube")
-os.environ["PATH"] = "/opt/render/.deno/bin" + os.pathsep + os.path.expanduser("~/.deno/bin") + os.pathsep + os.environ.get("PATH", "")
+os.environ["PATH"] = (
+    "/opt/render/.deno/bin"
+    + os.pathsep
+    + os.path.expanduser("~/.deno/bin")
+    + os.pathsep
+    + os.environ.get("PATH", "")
+)
 
 app = Flask(__name__)
 
@@ -56,7 +64,9 @@ def search_youtube_audio(query: str):
     if cookie_file:
         ydl_opts["cookiefile"] = cookie_file
     else:
-        ydl_opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_embedded", "ios"]}}
+        ydl_opts["extractor_args"] = {
+            "youtube": {"player_client": ["android_vr", "tv_embedded", "ios"]}
+        }
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(f"ytsearch1:{query}", download=False)
@@ -264,21 +274,270 @@ sb.add_exception_handler(CatchAllExceptionHandler())
 skill = sb.create()
 
 
+MARKET_SYMBOLS = {
+    "nifty": ("^NSEI", "Nifty 50", "INR"),
+    "nifty 50": ("^NSEI", "Nifty 50", "INR"),
+    "nifty fifty": ("^NSEI", "Nifty 50", "INR"),
+    "bank nifty": ("^NSEBANK", "Bank Nifty", "INR"),
+    "banknifty": ("^NSEBANK", "Bank Nifty", "INR"),
+    "sensex": ("^BSESN", "Sensex", "INR"),
+    "bitcoin": ("BTC-USD", "Bitcoin", "USD"),
+    "btc": ("BTC-USD", "Bitcoin", "USD"),
+    "ethereum": ("ETH-USD", "Ethereum", "USD"),
+    "eth": ("ETH-USD", "Ethereum", "USD"),
+    "solana": ("SOL-USD", "Solana", "USD"),
+    "gold": ("GC=F", "Gold", "GOLD"),
+    "sona": ("GC=F", "Gold", "GOLD"),
+    "silver": ("SI=F", "Silver", "SILVER"),
+    "chandi": ("SI=F", "Silver", "SILVER"),
+}
+
+
+def fetch_yahoo_quote(symbol: str):
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(symbol)}?interval=1d&range=2d"
+    r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=6)
+    r.raise_for_status()
+    meta = r.json()["chart"]["result"][0]["meta"]
+    price = meta.get("regularMarketPrice")
+    prev = meta.get("chartPreviousClose") or meta.get("previousClose")
+    pct = ((price - prev) / prev * 100) if (price and prev) else 0.0
+    return price, pct
+
+
+def format_market_speech(asset_key: str) -> str:
+    key = (asset_key or "").strip().lower()
+    if key in ("", "all", "market", "summary", "india"):
+        parts = []
+        for sym, label in [("^NSEI", "Nifty 50"), ("^NSEBANK", "Bank Nifty"), ("BTC-USD", "Bitcoin")]:
+            try:
+                p, pct = fetch_yahoo_quote(sym)
+                sign = "up" if pct >= 0 else "down"
+                unit = "dollars" if "USD" in sym else "points"
+                parts.append(f"{label} is at {p:,.0f} {unit}, {sign} {abs(pct):.2f} percent.")
+            except Exception:
+                pass
+        return " ".join(parts) if parts else "Sorry, I could not fetch live market rates right now."
+
+    match = None
+    for k, v in MARKET_SYMBOLS.items():
+        if k in key:
+            match = v
+            break
+    if not match:
+        return "Please ask for Nifty, Bank Nifty, Sensex, Bitcoin, Ethereum, Gold, or Silver."
+
+    sym, label, kind = match
+    price, pct = fetch_yahoo_quote(sym)
+    sign = "up" if pct >= 0 else "down"
+    if kind == "GOLD":
+        usdinr, _ = fetch_yahoo_quote("USDINR=X")
+        inr_10g = price * usdinr / 31.1035 * 10
+        return f"Gold is at {price:,.0f} dollars per ounce, about {inr_10g:,.0f} rupees per 10 grams, {sign} {abs(pct):.2f} percent."
+    if kind == "SILVER":
+        usdinr, _ = fetch_yahoo_quote("USDINR=X")
+        inr_kg = price * usdinr / 31.1035 * 1000
+        return f"Silver is at {price:.2f} dollars per ounce, about {inr_kg:,.0f} rupees per kilo, {sign} {abs(pct):.2f} percent."
+    if kind == "USD":
+        return f"{label} is at {price:,.0f} dollars, {sign} {abs(pct):.2f} percent."
+    return f"{label} is at {price:,.0f} points, {sign} {abs(pct):.2f} percent."
+
+
+class MarketLaunchHandler(AbstractRequestHandler):
+    def can_handle(self, handler_input):
+        return is_request_type("LaunchRequest")(handler_input)
+
+    def handle(self, handler_input):
+        try:
+            summary = format_market_speech("all")
+        except Exception:
+            logger.exception("Market fetch failed")
+            summary = "Welcome to Market Rate."
+        return (
+            handler_input.response_builder.speak(
+                f"{summary} Ask me about Nifty, Bank Nifty, Sensex, Bitcoin, or Gold."
+            )
+            .ask("Which rate would you like to check?")
+            .response
+        )
+
+
+class MarketRateIntentHandler(AbstractRequestHandler):
+    def can_handle(self, handler_input):
+        return is_intent_name("MarketRateIntent")(handler_input)
+
+    def handle(self, handler_input):
+        slots = handler_input.request_envelope.request.intent.slots or {}
+        asset = slots.get("asset").value if slots.get("asset") and slots.get("asset").value else "all"
+        try:
+            speech = format_market_speech(asset)
+        except Exception:
+            logger.exception("Market rate error")
+            speech = f"Sorry, I could not fetch the live rate for {asset} right now."
+        return handler_input.response_builder.speak(speech).ask("Want to check another rate?").response
+
+
+class MarketHelpHandler(AbstractRequestHandler):
+    def can_handle(self, handler_input):
+        return is_intent_name("AMAZON.HelpIntent")(handler_input)
+
+    def handle(self, handler_input):
+        s = "Ask me for Nifty, Bank Nifty, Sensex, Bitcoin, Gold, or Silver."
+        return handler_input.response_builder.speak(s).ask(s).response
+
+
+class MarketStopHandler(AbstractRequestHandler):
+    def can_handle(self, handler_input):
+        return (
+            is_intent_name("AMAZON.StopIntent")(handler_input)
+            or is_intent_name("AMAZON.CancelIntent")(handler_input)
+        )
+
+    def handle(self, handler_input):
+        return handler_input.response_builder.speak("Goodbye.").set_should_end_session(True).response
+
+
+class MarketFallbackHandler(AbstractRequestHandler):
+    def can_handle(self, handler_input):
+        return is_intent_name("AMAZON.FallbackIntent")(handler_input)
+
+    def handle(self, handler_input):
+        s = "Say Nifty, Bank Nifty, Bitcoin, or Gold rate."
+        return handler_input.response_builder.speak(s).ask(s).response
+
+
+market_sb = SkillBuilder()
+for h in [
+    MarketLaunchHandler(),
+    MarketRateIntentHandler(),
+    MarketHelpHandler(),
+    MarketStopHandler(),
+    MarketFallbackHandler(),
+    SessionEndedRequestHandler(),
+]:
+    market_sb.add_request_handler(h)
+market_sb.add_exception_handler(CatchAllExceptionHandler())
+market_skill = market_sb.create()
+
+
+def ask_gemini(question: str, history: list) -> str:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return "Gemini API key is not configured yet on Render."
+    client = genai.Client(api_key=api_key)
+    prompt_parts = []
+    for turn in history[-4:]:
+        prompt_parts.append(f"User: {turn['q']}\nAssistant: {turn['a']}")
+    prompt_parts.append(f"User: {question}")
+    response = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents="\n".join(prompt_parts),
+        config=types.GenerateContentConfig(
+            system_instruction=(
+                "You are a helpful voice assistant on Amazon Echo Dot. "
+                "Reply in plain spoken sentences only (no markdown, no bullet points, no asterisks). "
+                "Keep answers concise (under 65 words) unless asked for more detail. "
+                "Match the user's language (English, Hindi, or Hinglish)."
+            ),
+            max_output_tokens=180,
+        ),
+    )
+    return (response.text or "Sorry, I did not get a response.").replace("*", "").strip()
+
+
+class AiLaunchHandler(AbstractRequestHandler):
+    def can_handle(self, handler_input):
+        return is_request_type("LaunchRequest")(handler_input)
+
+    def handle(self, handler_input):
+        return (
+            handler_input.response_builder.speak("Smart AI ready. Ask me anything.")
+            .ask("What would you like to ask?")
+            .response
+        )
+
+
+class AskAiIntentHandler(AbstractRequestHandler):
+    def can_handle(self, handler_input):
+        return is_intent_name("AskAiIntent")(handler_input)
+
+    def handle(self, handler_input):
+        slots = handler_input.request_envelope.request.intent.slots or {}
+        q = slots.get("question").value if slots.get("question") and slots.get("question").value else None
+        if not q:
+            return handler_input.response_builder.speak("Please ask your question.").ask("What is your question?").response
+        attrs = handler_input.attributes_manager.session_attributes
+        history = attrs.get("history", [])
+        try:
+            ans = ask_gemini(q, history)
+            history.append({"q": q, "a": ans})
+            attrs["history"] = history[-4:]
+        except Exception:
+            logger.exception("Gemini error")
+            ans = "Sorry, I could not reach Gemini right now."
+        return handler_input.response_builder.speak(ans).ask("Anything else?").response
+
+
+class AiHelpHandler(AbstractRequestHandler):
+    def can_handle(self, handler_input):
+        return is_intent_name("AMAZON.HelpIntent")(handler_input)
+
+    def handle(self, handler_input):
+        s = "Ask me any question, recipe, business idea, or translation."
+        return handler_input.response_builder.speak(s).ask(s).response
+
+
+class AiFallbackHandler(AbstractRequestHandler):
+    def can_handle(self, handler_input):
+        return is_intent_name("AMAZON.FallbackIntent")(handler_input)
+
+    def handle(self, handler_input):
+        s = "Please say ask followed by your question."
+        return handler_input.response_builder.speak(s).ask(s).response
+
+
+ai_sb = SkillBuilder()
+for h in [
+    AiLaunchHandler(),
+    AskAiIntentHandler(),
+    AiHelpHandler(),
+    MarketStopHandler(),
+    AiFallbackHandler(),
+    SessionEndedRequestHandler(),
+]:
+    ai_sb.add_request_handler(h)
+ai_sb.add_exception_handler(CatchAllExceptionHandler())
+ai_skill = ai_sb.create()
+
+
 @app.route("/", methods=["GET"])
 def health():
-    return jsonify({"status": "ok", "service": "my-tube-render"})
+    return jsonify({"status": "ok", "services": ["my-tube", "market", "ai"]})
 
 
-@app.route("/alexa", methods=["POST"])
-def alexa_endpoint():
-    resp = skill.invoke(
-        request_envelope=skill.serializer.deserialize(
+def _invoke_skill(target_skill):
+    resp = target_skill.invoke(
+        request_envelope=target_skill.serializer.deserialize(
             request.data.decode("utf-8"),
             obj_type="ask_sdk_model.RequestEnvelope",
         ),
         context=None,
     )
-    return jsonify(skill.serializer.serialize(resp))
+    return jsonify(target_skill.serializer.serialize(resp))
+
+
+@app.route("/alexa", methods=["POST"])
+def alexa_endpoint():
+    return _invoke_skill(skill)
+
+
+@app.route("/market", methods=["POST"])
+def market_endpoint():
+    return _invoke_skill(market_skill)
+
+
+@app.route("/ai", methods=["POST"])
+def ai_endpoint():
+    return _invoke_skill(ai_skill)
 
 
 @app.route("/stream/<video_id>.m4a", methods=["GET", "HEAD"])
