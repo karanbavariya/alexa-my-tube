@@ -44,17 +44,18 @@ def get_cookie_file():
 def search_youtube_audio(query: str):
     """Search YouTube and extract the best m4a audio stream metadata."""
     ydl_opts = {
-        "format": "bestaudio[ext=m4a]/bestaudio/best",
+        "format": "bestaudio[ext=m4a]/bestaudio/best[ext=mp4]/best",
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
         "default_search": "ytsearch1",
         "extract_flat": False,
-        "extractor_args": {"youtube": {"player_client": ["android_vr", "tv_embedded", "ios"]}},
     }
     cookie_file = get_cookie_file()
     if cookie_file:
         ydl_opts["cookiefile"] = cookie_file
+    else:
+        ydl_opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_embedded", "ios"]}}
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(f"ytsearch1:{query}", download=False)
