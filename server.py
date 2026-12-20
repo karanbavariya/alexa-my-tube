@@ -423,39 +423,39 @@ def ask_gemini(question: str, history: list) -> str:
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         return "Gemini API key is not configured yet on Render."
-    prompt_parts = []
+    sys_msg = (
+        "You are a helpful voice assistant on Amazon Echo Dot. "
+        "Reply in plain spoken sentences only (no markdown, no bullet points, no asterisks). "
+        "Keep answers concise (under 65 words) unless asked for more detail. "
+        "Never output Gujarati Unicode script because Alexa cannot read it; "
+        "if the user asks in Gujarati or Hinglish, reply in simple Gujarati/Hinglish written in English letters, otherwise reply in English."
+    )
+    prompt_parts = [f"Instructions: {sys_msg}"]
     for turn in history[-4:]:
         prompt_parts.append(f"User: {turn['q']}\nAssistant: {turn['a']}")
     prompt_parts.append(f"User: {question}")
-    payload = {
-        "systemInstruction": {
-            "parts": [
-                {
-                    "text": (
-                        "You are a helpful voice assistant on Amazon Echo Dot. "
-                        "Reply in plain spoken sentences only (no markdown, no bullet points, no asterisks). "
-                        "Keep answers concise (under 65 words) unless asked for more detail. "
-                        "Never output Gujarati Unicode script because Alexa cannot read it; "
-                        "if the user asks in Gujarati or Hinglish, reply in simple Gujarati/Hinglish written in English letters, otherwise reply in English."
-                    )
-                }
-            ]
-        },
-        "contents": [{"parts": [{"text": "\n".join(prompt_parts)}]}],
-        "generationConfig": {
-            "maxOutputTokens": 250,
-            "thinkingConfig": {"thinkingBudget": 0},
-        },
-    }
-    r = requests.post(
-        f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key={api_key}",
-        json=payload,
-        timeout=7,
-    )
-    r.raise_for_status()
-    data = r.json()
-    text = data["candidates"][0]["content"]["parts"][0]["text"]
-    return (text or "Sorry, I did not get a response.").replace("*", "").strip()
+    full_prompt = "\n".join(prompt_parts)
+
+    last_err = None
+    for model_name in ("gemini-flash-latest", "gemma-4-26b-a4b-it"):
+        gen_cfg = {"maxOutputTokens": 250}
+        if "gemini" in model_name:
+            gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+        payload = {
+            "contents": [{"parts": [{"text": full_prompt}]}],
+            "generationConfig": gen_cfg,
+        }
+        r = requests.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}",
+            json=payload,
+            timeout=6,
+        )
+        if r.status_code == 200:
+            data = r.json()
+            text = data["candidates"][0]["content"]["parts"][0]["text"]
+            return (text or "Sorry, I did not get a response.").replace("*", "").strip()
+        last_err = f"{model_name}: HTTP {r.status_code}"
+    raise RuntimeError(last_err or "All models failed")
 
 
 class AiLaunchHandler(AbstractRequestHandler):
