@@ -19,6 +19,7 @@ from flask import Flask, Response, jsonify, request, stream_with_context
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("my-tube")
+os.environ["PATH"] = os.path.expanduser("~/.deno/bin") + os.pathsep + os.environ.get("PATH", "")
 
 app = Flask(__name__)
 
@@ -46,8 +47,8 @@ def search_youtube_audio(query: str):
     ydl_opts = {
         "format": "bestaudio[ext=m4a]/bestaudio/best[ext=mp4]/best",
         "noplaylist": True,
-        "quiet": True,
-        "no_warnings": True,
+        "quiet": False,
+        "no_warnings": False,
         "default_search": "ytsearch1",
         "extract_flat": False,
     }
