@@ -429,7 +429,7 @@ def ask_gemini(question: str, history: list) -> str:
         prompt_parts.append(f"User: {turn['q']}\nAssistant: {turn['a']}")
     prompt_parts.append(f"User: {question}")
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model="gemini-flash-latest",
         contents="\n".join(prompt_parts),
         config=types.GenerateContentConfig(
             system_instruction=(
