@@ -19,7 +19,7 @@ from flask import Flask, Response, jsonify, request, stream_with_context
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("my-tube")
-os.environ["PATH"] = os.path.expanduser("~/.deno/bin") + os.pathsep + os.environ.get("PATH", "")
+os.environ["PATH"] = "/opt/render/.deno/bin" + os.pathsep + os.path.expanduser("~/.deno/bin") + os.pathsep + os.environ.get("PATH", "")
 
 app = Flask(__name__)
 
